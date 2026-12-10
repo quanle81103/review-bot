@@ -32,9 +32,10 @@ export class WebhookController {
     const result = buildReviewJob(event ?? '', deliveryId ?? 'unknown', req.body);
     if (result.kind === 'skip') {
       this.logger.debug(`delivery=${deliveryId} skipped: ${result.reason}`);
-      return { status: 'skipped', reason: result.reason };
+      return {status: 'skipped', reason: result.reason };
     }
 
+    // move this pr into queue attempts: 3
     await this.queue.add('review-pr', result.data, {
       jobId: result.jobId,
       attempts: 3,
@@ -42,6 +43,7 @@ export class WebhookController {
       removeOnComplete: 1_000,
       removeOnFail: 5_000,
     });
+    // log 
     this.logger.log(`delivery=${deliveryId} queued job=${result.jobId}`);
     return { status: 'queued', jobId: result.jobId };
   }
