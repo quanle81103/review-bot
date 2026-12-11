@@ -3,11 +3,12 @@ import { Job, Worker } from "bullmq";
 import { ENV, Env } from "../config/env";
 import { GITHUB_CLIENT_FACTORY, GithubClientFactory } from "../github/github.module";
 import { REVIEW_QUEUE_NAME } from "../queue/queue.module";
-import { BuildResult, ReviewJobData } from "../webhook/review-job";
+import { ReviewJobData } from "../webhook/review-job";
 import { Octokit } from "@octokit/rest";
+import { filterReviewableFiles } from "./review.diff-filter";
 
 
-export type ReviewResult =   | { kind: 'skipped'; reason: string }| { kind: 'done'; files: number; additions: number; deletions: number };
+export type ReviewResult =   | { kind: 'skipped'; reason: string }| { kind: 'done'; files: number; additions: number; deletions: number; kept: number; skipped: number};
 
 @Injectable()
 export class ReviewWorker implements OnModuleInit, OnApplicationShutdown {
@@ -51,9 +52,16 @@ export class ReviewWorker implements OnModuleInit, OnApplicationShutdown {
     private async processedJob(job: Job<ReviewJobData>): Promise<ReviewResult> {
         const { installationId, owner, repo, prNumber, headSha } = job.data;
 
+        // Octokit object created to get access to GihubApi
         const octokit: Octokit = this.githubFactory.forInstallation(installationId);
-    
+        
+        // app Jwt
+        const appAuth = (await octokit.auth({ type: 'app'})) as { token : string};
+        this.logger.debug(`App JWT tự tạo: ${(appAuth.token).slice(0,10)}`);
 
+        // 2. Xem chuỗi Installation Access Token (do GitHub cấp lại từ JWT trên)
+        const installationAuth = (await octokit.auth({ type: 'installation', installationId,})) as { token: string; expiresAt: string };
+        this.logger.debug(`Installation Token: ${(installationAuth.token).slice(0,10)} (Hết hạn lúc: ${installationAuth.expiresAt})`);
         /* 
             check whether pr need to continuely review since it may took a lot of time in queue.
             At that time, there are two consequences
@@ -82,6 +90,7 @@ export class ReviewWorker implements OnModuleInit, OnApplicationShutdown {
             return { kind: 'skipped', reason : 'pr closed'};
         }
 
+        // check latest commit
         if (pr.head.sha !== headSha) {
             this.logger.log(`User push other commit`);
             return  { kind: 'skipped' , reason : 'stale commit'};
@@ -111,11 +120,17 @@ export class ReviewWorker implements OnModuleInit, OnApplicationShutdown {
             ]
         */
 
-        // number of additions and deletions
-        const totalAdditions = files.reduce((sum, f) => sum + f.additions, 0);
-        const totalDeletions = files.reduce((sum, f) => sum + f.deletions, 0);
+        // calculate list of reviewable file 
+        const { kept, skipped } = filterReviewableFiles(files);
 
-        return { kind: 'done', files: files.length, additions: totalAdditions, deletions: totalDeletions};
+        for (const skip of skipped) {
+            this.logger.log(`Name: ${skip.filename} and reason: ${skip.reason}`);
+        }
+        // number of additions and deletions
+        const totalAdditions = kept.reduce((sum, f) => sum + f.additions, 0);
+        const totalDeletions = kept.reduce((sum, f) => sum + f.deletions, 0);
+
+        return { kind: 'done', files: files.length, additions: totalAdditions, deletions: totalDeletions, kept: kept.length, skipped: skipped.length};
     };
 
     async onApplicationShutdown(signal?: string): Promise<void> {
